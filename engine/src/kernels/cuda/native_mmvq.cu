@@ -54,12 +54,14 @@
 #include <unordered_map>
 #include <cstdio>
 #include <vector>
+#include <cmath>
 
 namespace strata::kernels {
 
 bool rdna_q6k_enabled();
 bool rdna_q6k_mmvq(const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream);
 bool rdna_kq_mmvq(int type, const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream);
+bool rdna2_q5k_mmvq(const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream);   // rdna2_q5k.cu
 bool rdna_q80_wmma_mmvq(const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream);
 
 namespace {
@@ -3316,6 +3318,39 @@ void native_q5_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     validate_pointer(x_q8_1);
     validate_pointer(y);
     validate_stream(stream);
+    {   // STRATA_RDNA2_Q5K=1 (opt-in): rdna2_q5k.cu; STRATA_RDNA2_Q5K_CHECK=1 (a test only, not under a graph capture)
+        static thread_local bool in_check = false;
+        if (!in_check && rdna2_q5k_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) {
+            launch_check();
+            static const bool chk = [] { const char* v = std::getenv("STRATA_RDNA2_Q5K_CHECK"); return v != nullptr && v[0] == '1'; }();
+            if (chk) {
+                const size_t n = (size_t) n_out * (size_t) ncols;
+                float* ref = nullptr;
+                if (cudaMalloc(reinterpret_cast<void**>(&ref), n * sizeof(float)) == cudaSuccess) {
+                    in_check = true;
+                    native_q5_k_mmvq(weights, x_q8_1, ref, n_in, n_out, ncols, stream);
+                    in_check = false;
+                    std::vector<float> a(n), b(n);
+                    cudaStreamSynchronize(static_cast<cudaStream_t>(stream));
+                    cudaMemcpy(a.data(), y, n * sizeof(float), cudaMemcpyDeviceToHost);
+                    cudaMemcpy(b.data(), ref, n * sizeof(float), cudaMemcpyDeviceToHost);
+                    cudaFree(ref);
+                    double mx = 0.0, mref = 0.0, rel_max = 0.0;
+                    size_t ident = 0;
+                    for (size_t i = 0; i < n; ++i) {
+                        const double d = std::fabs((double) a[i] - (double) b[i]);
+                        mx = d > mx ? d : mx;
+                        mref = std::fabs((double) b[i]) > mref ? std::fabs((double) b[i]) : mref;
+                        if (a[i] == b[i]) ++ident;
+                    }
+                    rel_max = mref > 0 ? mx / mref : mx;
+                    std::fprintf(stderr, "rdna2_q5k check %dx%d cols %d: max |diff| %.3g (%.3g of max |ref|), %zu/%zu identical\n", n_in, n_out,
+                                 ncols, mx, rel_max, ident, n);
+                }
+            }
+            return;
+        }
+    }
     if (rdna_kq_mmvq(13, weights, x_q8_1, y, n_in, n_out, ncols, stream)) { launch_check(); return; }
     STRATA_WAVE_MMVQ(Q5KTraits)
     if (ncols > 1) {
