@@ -22,11 +22,8 @@
 #include <cstdlib>
 #include <cstring>
 
-#if (!defined(__HIPCC__) && defined(STRATA_EXPERIMENTAL_SM60)) || (defined(__HIPCC__) && !defined(STRATA_HIP_GFX906))
-// the CUDA build with STRATA_EXPERIMENTAL_SM60, and (rdna2 fork) HIP wave32 builds: RDNA2 has no matrix cores, so the prompt
-// path's QSA attention otherwise falls back to the decode kernel 32 queries at a time; these kernels are plain FP32 / int8
-// with warp shuffles only, and stay opt-in (STRATA_PATTN_SM60=1)
-#define STRATA_PATTN_BUILT 1
+#if !defined(__HIPCC__) && defined(STRATA_EXPERIMENTAL_SM60)
+#define STRATA_PATTN_BUILT 1   // the CUDA build with STRATA_EXPERIMENTAL_SM60 only (not HIP, not Metal)
 #include <cuda_fp16.h>
 #else
 #define STRATA_PATTN_BUILT 0
@@ -394,9 +391,6 @@ __global__ void __launch_bounds__(64) ps_value_d4_kernel(QsaAttnPools p, const i
 }
 
 bool sm6x_device() {
-#if defined(__HIPCC__)
-    return true;   // rdna2 fork: HIP wave32 build, the kernels need no sm_6x feature (compute capability major is 10 here)
-#endif
     static int cc[64] = {};
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return false; }
